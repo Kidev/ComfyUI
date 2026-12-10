@@ -624,8 +624,15 @@ class Qwen35VisionPatchEmbed(nn.Module):
         self.proj = ops.Conv3d(self.in_channels, self.embed_dim, kernel_size=kernel_size, stride=kernel_size, bias=True, device=device, dtype=dtype)
 
     def forward(self, x):
-        x = x.view(-1, self.in_channels, self.temporal_patch_size, self.patch_size, self.patch_size)
-        return self.proj(x).view(-1, self.embed_dim)
+        x = x.view(-1, self.in_channels * self.temporal_patch_size * self.patch_size * self.patch_size)
+        # kernel == stride on a single patch, so the conv is a plain matmul (avoids ROCm conv3d segfault)
+        with comfy.ops.CastBiasWeightContext(self.proj, x, offloadable=True) as (weight, bias):
+            if hasattr(weight, "dequantize"):
+                weight = weight.dequantize()
+            weight = weight.to(device=x.device, dtype=x.dtype)
+            if bias is not None:
+                bias = bias.to(device=x.device, dtype=x.dtype)
+            return F.linear(x, weight.reshape(self.embed_dim, -1), bias)
 
 
 class Qwen35VisionMLP(nn.Module):
